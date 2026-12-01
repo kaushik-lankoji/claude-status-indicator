@@ -11,13 +11,42 @@ struct IslandActions {
     var decide: (Session, Store.Verdict) -> Void
 }
 
-struct IslandView: View {
+/// The whole dock: the agents' pill and, while music plays, the Spotify pill beside it.
+/// A pill that's hidden takes no room, so the other one sits where it would on its own.
+struct DockView: View {
     @ObservedObject var model: IslandModel
+    @ObservedObject var spotify: SpotifyPlayer
     var actions: IslandActions
 
     /// Room left of the dock so its shadow isn't clipped by the window.
     static let shadowRoom: CGFloat = 16
-    private var beside: Bool { model.metrics.left != nil }
+    static let gap: CGFloat = 8
+
+    var body: some View {
+        let beside = model.metrics.left != nil
+        let both = model.isVisible && spotify.isVisible
+        let spring = Animation.spring(response: 0.42, dampingFraction: 0.78)
+
+        HStack(alignment: .top, spacing: 0) {
+            IslandView(model: model, actions: actions)
+                .frame(width: model.isVisible ? model.size.width : 0, alignment: .leading)
+            SpotifyPill(player: spotify, header: model.metrics.header)
+                .frame(width: spotify.isVisible ? spotify.size(header: model.metrics.header).width : 0,
+                       alignment: .leading)
+                .padding(.leading, both ? Self.gap : 0)
+        }
+        .padding(.top, model.metrics.inset)
+        .padding(.leading, beside ? Self.shadowRoom : 0)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: beside ? .topLeading : .top)
+        .animation(spring, value: model.size)
+        .animation(spring, value: spotify.size(header: model.metrics.header))
+    }
+}
+
+/// The agents' pill.
+struct IslandView: View {
+    @ObservedObject var model: IslandModel
+    var actions: IslandActions
 
     var body: some View {
         let size = model.size
@@ -39,9 +68,6 @@ struct IslandView: View {
         .frame(width: size.width, height: size.height)
         .shadow(color: .black.opacity(model.isExpanded ? 0.3 : 0.15), radius: model.isExpanded ? 14 : 6, y: 4)
         .opacity(model.isVisible ? 1 : 0)
-        .padding(.top, model.metrics.inset)
-        .padding(.leading, beside ? Self.shadowRoom : 0)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: beside ? .topLeading : .top)
         .animation(.spring(response: 0.42, dampingFraction: 0.78), value: size)
         .animation(.easeInOut(duration: 0.3), value: calling)
     }

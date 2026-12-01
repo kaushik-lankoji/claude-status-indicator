@@ -20,6 +20,8 @@
     <string>14.0</string>
     <key>LSUIElement</key>
     <true/>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Claude Island shows what Spotify is playing and lets you play, pause and skip from the menu bar.</string>
     <key>NSHighResolutionCapable</key>
     <true/>
 </dict>
