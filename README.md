@@ -8,6 +8,8 @@ A small dock in your menu bar that shows what Claude Code and Codex are doing. O
 
 When both agents are running they share the pill, one on each side of a hairline: Claude's mascot and status on the left, Codex's on the right, each with its own mood. Hover to see every session stacked, labelled by agent. Click one to jump to its terminal or the Codex app. Right-click to turn sounds on or off, or to quit.
 
+**Spotify**: while Spotify plays, a second pill sits beside the dock: the album cover and a few green bars that bounce with the music. Hover it to see the track and artist, scrub through the song, and play, pause or skip. Click the cover to open Spotify. When you pause, it stays for a little while so you can pick up again, then steps aside. The first time, macOS asks whether Claude Island may control Spotify; without that you still see what's playing, but not the cover or the controls. Turn it off with **Show Spotify** in the right-click menu.
+
 Questions and plan reviews can't be answered from the dock yet; they show an **Open terminal** (or **Open Codex**) button instead.
 
 If you're already looking at the terminal or the Codex app when a prompt appears, the dock steps aside and the agent's own prompt appears as usual.

@@ -24,7 +24,7 @@ final class IslandPanel: NSPanel {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
-final class IslandHostingView: NSHostingView<IslandView> {
+final class IslandHostingView: NSHostingView<DockView> {
     var menuProvider: (() -> NSMenu)?
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -37,25 +37,32 @@ final class IslandHostingView: NSHostingView<IslandView> {
 
 final class IslandController: NSObject {
     private let model = IslandModel()
+    private let spotify = SpotifyPlayer()
     private let monitor = SessionMonitor()
     private let panel = IslandPanel()
     private var hosting: IslandHostingView!
     private var screen: NSScreen?
 
     private var pointerTimer: Timer?
-    private var enteredAt: Date?
-    private var leftAt: Date?
+    private var islandHover = HoverIntent()
+    private var spotifyHover = HoverIntent()
     private var popoutTask: DispatchWorkItem?
 
-    private static let canvas = CGSize(width: 400, height: 560)
+    /// Room for an open pill beside a closed one, either way round.
+    private static let canvas = CGSize(width: 720, height: 560)
 
     private var soundOn: Bool {
         get { UserDefaults.standard.object(forKey: "sound") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "sound") }
     }
 
+    private var spotifyOn: Bool {
+        get { UserDefaults.standard.object(forKey: "spotify") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "spotify") }
+    }
+
     func start() {
-        hosting = IslandHostingView(rootView: IslandView(model: model, actions: IslandActions(
+        hosting = IslandHostingView(rootView: DockView(model: model, spotify: spotify, actions: IslandActions(
             open: { [weak self] in self?.open($0) },
             decide: { [weak self] in self?.decide($0, $1) })))
         hosting.menuProvider = { [weak self] in self?.menu() ?? NSMenu() }
@@ -70,6 +77,10 @@ final class IslandController: NSObject {
 
         monitor.onUpdate = { [weak self] sessions, changed in self?.update(sessions, changed) }
         monitor.start()
+
+        spotify.enabled = spotifyOn
+        spotify.onVisibilityChange = { [weak self] in self?.trackPointer() }
+        spotify.start()
     }
 
     // MARK: Placement
@@ -83,7 +94,7 @@ final class IslandController: NSObject {
         self.screen = screen
         model.metrics = Metrics.of(screen)
         let size = Self.canvas
-        let x = model.metrics.left.map { $0 - IslandView.shadowRoom } ?? screen.frame.midX - size.width / 2
+        let x = model.metrics.left.map { $0 - DockView.shadowRoom } ?? screen.frame.midX - size.width / 2
         panel.setFrame(NSRect(x: x, y: screen.frame.maxY - size.height, width: size.width, height: size.height),
                        display: true)
     }
@@ -91,9 +102,9 @@ final class IslandController: NSObject {
     // MARK: State
 
     private func update(_ sessions: [Session], _ changed: [Session]) {
-        if !model.hovering { place() }
+        if !anyHover { place() }
         model.sessions = sessions
-        trackPointer(sessions.isEmpty == false)
+        trackPointer()
 
         if changed.contains(where: { $0.phase == .attention }) {
             play("Ping")
@@ -134,7 +145,7 @@ final class IslandController: NSObject {
     @objc private func appActivated(_ note: Notification) {
         guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
               let id = app.bundleIdentifier else { return }
-        if !model.hovering { place() }
+        if !anyHover { place() }
         for s in model.sessions where s.terminal == id {
             if s.phase == .done { acknowledge(s) }
             if s.request != nil { decide(s, .terminal) }
@@ -176,9 +187,12 @@ final class IslandController: NSObject {
 
     // MARK: Pointer
 
-    /// Polls the pointer while the island is up: lets clicks through everywhere
-    /// except the island itself, and expands it on hover.
-    private func trackPointer(_ on: Bool) {
+    private var anyHover: Bool { model.hovering || spotify.hovering }
+
+    /// Polls the pointer while either pill is up: lets clicks through everywhere
+    /// except the pills themselves, and opens whichever one it rests on.
+    private func trackPointer() {
+        let on = model.isVisible || spotify.isVisible
         if on, pointerTimer == nil {
             let timer = Timer(timeInterval: 1.0 / 20, repeats: true) { [weak self] _ in self?.pointerMoved() }
             RunLoop.main.add(timer, forMode: .common)
@@ -188,34 +202,35 @@ final class IslandController: NSObject {
             pointerTimer = nil
             panel.ignoresMouseEvents = true
             model.hovering = false
-            enteredAt = nil
-            leftAt = nil
+            spotify.hovering = false
+            islandHover = HoverIntent()
+            spotifyHover = HoverIntent()
         }
     }
 
     private func pointerMoved() {
         guard let screen else { return }
-        let size = model.size
-        let island = NSRect(x: model.metrics.left ?? screen.frame.midX - size.width / 2,
-                            y: screen.frame.maxY - model.metrics.inset - size.height,
-                            width: size.width, height: size.height).insetBy(dx: -6, dy: -6)
-        let inside = island.contains(NSEvent.mouseLocation)
+        // Mirrors DockView's layout: the agents' pill, a gap, then Spotify's. A hidden pill takes no room.
+        let island = model.isVisible ? model.size : .zero
+        let music = spotify.isVisible ? spotify.size(header: model.metrics.header) : .zero
+        let gap = island.width > 0 && music.width > 0 ? DockView.gap : 0
+        let left = model.metrics.left ?? screen.frame.midX - (island.width + gap + music.width) / 2
+        let top = screen.frame.maxY - model.metrics.inset
+        func rect(_ x: CGFloat, _ size: CGSize) -> NSRect {
+            NSRect(x: x, y: top - size.height, width: size.width, height: size.height).insetBy(dx: gap > 0 ? -gap / 2 : -6, dy: -6)
+        }
+
+        let pointer = NSEvent.mouseLocation
+        let overIsland = island.width > 0 && rect(left, island).contains(pointer)
+        let overMusic = !overIsland && music.width > 0 && rect(left + island.width + gap, music).contains(pointer)
+        let inside = overIsland || overMusic
         if panel.ignoresMouseEvents == inside { panel.ignoresMouseEvents = !inside }
 
         let now = Date()
-        if inside {
-            leftAt = nil
-            if !model.hovering {
-                enteredAt = enteredAt ?? now
-                if now.timeIntervalSince(enteredAt!) > 0.15 { model.hovering = true }
-            }
-        } else {
-            enteredAt = nil
-            if model.hovering {
-                leftAt = leftAt ?? now
-                if now.timeIntervalSince(leftAt!) > 0.3 { model.hovering = false }
-            }
-        }
+        let islandOpen = islandHover.update(inside: overIsland, hovering: model.hovering, now: now)
+        if islandOpen != model.hovering { model.hovering = islandOpen }
+        let musicOpen = spotifyHover.update(inside: overMusic, hovering: spotify.hovering, now: now)
+        if musicOpen != spotify.hovering { spotify.hovering = musicOpen }
     }
 
     // MARK: Menu
@@ -226,6 +241,10 @@ final class IslandController: NSObject {
         sound.target = self
         sound.state = soundOn ? .on : .off
         menu.addItem(sound)
+        let music = NSMenuItem(title: "Show Spotify", action: #selector(toggleSpotify), keyEquivalent: "")
+        music.target = self
+        music.state = spotifyOn ? .on : .off
+        menu.addItem(music)
         menu.addItem(.separator())
         let quit = NSMenuItem(title: "Quit Claude Island", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
         quit.target = NSApp
@@ -234,4 +253,30 @@ final class IslandController: NSObject {
     }
 
     @objc private func toggleSound() { soundOn.toggle() }
+
+    @objc private func toggleSpotify() {
+        spotifyOn.toggle()
+        spotify.enabled = spotifyOn
+    }
+}
+
+/// Debounces hover: a short rest opens a pill, and it closes only once the pointer has been away a moment.
+private struct HoverIntent {
+    private var enteredAt: Date?
+    private var leftAt: Date?
+
+    mutating func update(inside: Bool, hovering: Bool, now: Date) -> Bool {
+        if inside {
+            leftAt = nil
+            guard !hovering else { return true }
+            let since = enteredAt ?? now
+            enteredAt = since
+            return now.timeIntervalSince(since) > 0.15
+        }
+        enteredAt = nil
+        guard hovering else { return false }
+        let since = leftAt ?? now
+        leftAt = since
+        return now.timeIntervalSince(since) <= 0.3
+    }
 }
